@@ -1,0 +1,147 @@
+spring:
+  application:
+    name: ai-code-reviewer
+
+  # ─── Database ──────────────────────────────────────────────
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:codereview}
+    username: ${DB_USER:codereview}
+    password: ${DB_PASS:codereview}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 20000
+      idle-timeout: 300000
+      max-lifetime: 1200000
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        jdbc.batch_size: 50
+        order_inserts: true
+        order_updates: true
+    show-sql: false
+    open-in-view: false
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+  # ─── Kafka ─────────────────────────────────────────────────
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      retries: 3
+      properties:
+        enable.idempotence: true
+        spring.json.add.type.headers: true
+    consumer:
+      group-id: code-review-group
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.codereview.model,com.codereview.*"
+        spring.json.use.type.headers: true
+        spring.json.value.default.type: com.codereview.model.PrReviewEvent
+      max-poll-records: 10
+    listener:
+      concurrency: 3
+      ack-mode: manual
+
+  # ─── Cache ─────────────────────────────────────────────────
+  cache:
+    type: caffeine
+    caffeine:
+      spec: maximumSize=500,expireAfterWrite=300s
+
+  # ─── Spring AI — Groq (free tier) ──────────────────────────
+  ai:
+    openai:
+      base-url: ${GROQ_BASE_URL:https://api.groq.com/openai}
+      api-key: ${GROQ_API_KEY:your-groq-api-key}
+      chat:
+        options:
+          model: ${GROQ_MODEL:llama-3.1-70b-versatile}
+          temperature: 0.1
+          max-tokens: 2048
+
+# ─── App config ────────────────────────────────────────────────
+app:
+  github:
+    webhook-secret: ${GITHUB_WEBHOOK_SECRET:changeme}
+    token: ${GITHUB_TOKEN:your-github-pat}
+    api-base-url: https://api.github.com
+
+  review:
+    max-files-per-pr: 50
+    chunk-size: 3000
+    supported-extensions:
+      - .java
+      - .py
+      - .js
+      - .ts
+      - .go
+      - .kt
+    skip-paths:
+      - "*/test/*"
+      - "*/generated/*"
+      - "*.min.js"
+      - "*.lock"
+
+  kafka:
+    topic:
+      pr-events: pr-events
+      review-results: review-results
+    partitions: 1
+    replication-factor: 1
+
+# ─── Resilience4j ──────────────────────────────────────────────
+resilience4j:
+  circuitbreaker:
+    instances:
+      groq:
+        register-health-indicator: true
+        sliding-window-size: 5
+        failure-rate-threshold: 60
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 2
+  timelimiter:
+    instances:
+      groq:
+        timeout-duration: 30s
+
+# ─── Actuator ──────────────────────────────────────────────────
+management:
+  server:
+    port: 8081
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
+      probes:
+        enabled: true
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+
+# ─── Logging ───────────────────────────────────────────────────
+logging:
+  level:
+    com.codereview: INFO
+    org.springframework.ai: WARN
+    org.springframework.kafka: WARN
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
